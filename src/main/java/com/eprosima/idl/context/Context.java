@@ -1697,113 +1697,176 @@ public class Context
     }
 
     /*!
-     * @brief Returns the name used to reference a type from the code being rendered by a TemplateGroup using
+     * @brief Returns the name used to reference a type from the code rendered by a TemplateGroup using
      * Context.using_explicitly_modules_custom_property.
      *
-     * The name is relative to the current `Context` scope (the module being generated). When its first identifier
-     * would be found as another declaration, enclosing modules are added one at a time (`y::T`, then `x::y::T`), and
-     * only when none of these names works it is qualified from the global scope (`::x::y::T`). The first identifier is
-     * found as another declaration when:
-     * - the class being rendered declares a member, operation or attribute with that name, and the name is a single
-     *   identifier. Functions are ignored when looking up the name before a `::`.
-     * - the name of the class being rendered, or of one of its bases, is that identifier, and it is another type.
-     * - a module or type with that name is declared in a scope between the current one and the one of the type.
-     *
-     * Types declared inside an interface are always qualified from the global scope. Generators that cannot resolve
-     * nested types (i.e. SWIG) have to reference them with the same spelling as the header.
+     * The type is always referenced by its full scoped name (`m::T`), the same spelling used by the rest of the
+     * generated code (SWIG interfaces included). Looking up a name before a `::` ignores functions, so the accessors of
+     * a member named as the type or its module (`m::T T;`, `m::T m;`) never hide it. The name is only qualified from
+     * the global scope (`::m::T`) when its first identifier could be found as another declaration from where it is
+     * used. This is decided from the whole parsed IDL, independently of the code being rendered:
+     * - If the name has several identifiers, when a module or type with the same name as the first one is declared in
+     *   another scope than the global one (i.e. `struct x` inside `x::y` hides `x::c::T` inside `x::y`). It also covers
+     *   the injected class names of the bases.
+     * - If the name is a single identifier (a type declared in the global scope), when any declaration other than the
+     *   type itself uses that name: a module, type, constant or bitmask flag declared in another scope, or a member,
+     *   bitfield, operation, attribute or parameter (i.e. `G G;`).
      *
      * @param full_scoped_name Full scoped name of the referenced type, without leading `::`.
-     * @param declared_inside_interface Whether the referenced type is declared inside an interface.
      */
-    public String get_scoped_name_from_current_scope(
-            String full_scoped_name,
-            boolean declared_inside_interface)
+    public String get_qualified_scoped_name(
+            String full_scoped_name)
     {
-        if (declared_inside_interface)
+        int separator = full_scoped_name.indexOf("::");
+
+        if (separator < 0)
+        {
+            if (is_declared_in_inner_scope(full_scoped_name, true) || is_declared_inside_a_class(full_scoped_name))
+            {
+                return "::" + full_scoped_name;
+            }
+        }
+        else if (is_declared_in_inner_scope(full_scoped_name.substring(0, separator), false))
         {
             return "::" + full_scoped_name;
         }
 
-        String[] identifiers = full_scoped_name.split("::");
-        String current_scope = (null == getScope()) ? "" : getScope();
-        int first = 0;
-
-        if (!current_scope.isEmpty() && full_scoped_name.startsWith(current_scope + "::"))
-        {
-            first = current_scope.split("::").length;
-        }
-
-        // Add enclosing modules one at a time.
-        for (int i = first; i >= 0; --i)
-        {
-            if (is_resolved_from_current_scope(identifiers, i, current_scope))
-            {
-                return String.join("::", Arrays.copyOfRange(identifiers, i, identifiers.length));
-            }
-        }
-
-        // Shorter names, if the type shares some enclosing modules with the current scope.
-        for (int i = first + 1; i < identifiers.length; ++i)
-        {
-            if (is_resolved_from_current_scope(identifiers, i, current_scope))
-            {
-                return String.join("::", Arrays.copyOfRange(identifiers, i, identifiers.length));
-            }
-        }
-
-        return "::" + full_scoped_name;
+        return full_scoped_name;
     }
 
     /*!
-     * @brief Returns whether the name formed by `identifiers[first...]`, used inside the class being rendered in the
-     * current scope, is resolved to the type whose full scoped name is formed by `identifiers`.
+     * @brief Returns whether a module or type (and, if `any_declaration`, a constant or bitmask flag) named `name` is
+     * declared in another scope than the global one.
      */
-    private boolean is_resolved_from_current_scope(
-            String[] identifiers,
-            int first,
-            String current_scope)
+    private boolean is_declared_in_inner_scope(
+            String name,
+            boolean any_declaration)
     {
-        String first_identifier = identifiers[first];
-        String first_scope = String.join("::", Arrays.copyOfRange(identifiers, 0, first));
-        String first_scoped_name = first_scope.isEmpty() ? first_identifier : first_scope + "::" + first_identifier;
+        String suffix = "::" + name;
 
-        if (null != tmanager_ && tmanager_.is_hidden_in_current_class(first_identifier, first_scoped_name,
-                first == identifiers.length - 1))
+        for (Map<String, ?> declarations : Arrays.asList(m_modules, m_types, m_interfaces, m_exceptions))
         {
-            return false;
+            for (String scoped_name : declarations.keySet())
+            {
+                if (scoped_name.endsWith(suffix))
+                {
+                    return true;
+                }
+            }
         }
 
-        // Look up the first identifier from the current scope to the global one.
-        String scope = current_scope;
-
-        while (true)
+        if (any_declaration)
         {
-            if (scope.equals(first_scope))
+            for (Definition definition : m_definitions)
+            {
+                if (definition.isIsConstDeclaration())
+                {
+                    ConstDeclaration const_decl = (ConstDeclaration)definition;
+
+                    if (const_decl.getName().equals(name) && null != const_decl.getScope() &&
+                            !const_decl.getScope().isEmpty())
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // Bitmask flags are generated as enumerators of an unscoped enumeration, so they are declared in the scope
+            // enclosing the bitmask (enumerations are generated as scoped ones).
+            for (TypeDeclaration type : m_types.values())
+            {
+                if (type.getTypeCode() instanceof BitmaskTypeCode &&
+                        contains_member(((BitmaskTypeCode)type.getTypeCode()).getMembers(), name))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /*!
+     * @brief Returns whether `name` is used as a member, bitfield, operation, attribute or parameter name.
+     */
+    private boolean is_declared_inside_a_class(
+            String name)
+    {
+        for (TypeDeclaration type : m_types.values())
+        {
+            TypeCode typecode = type.getTypeCode();
+
+            if (typecode instanceof StructTypeCode || typecode instanceof UnionTypeCode)
+            {
+                if (contains_member(((com.eprosima.idl.parser.typecode.MemberedTypeCode)typecode).getMembers(), name))
+                {
+                    return true;
+                }
+            }
+            else if (typecode instanceof BitsetTypeCode)
+            {
+                for (com.eprosima.idl.parser.typecode.Bitfield bitfield : ((BitsetTypeCode)typecode).getBitfields())
+                {
+                    if (name.equals(bitfield.getName()))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        for (com.eprosima.idl.parser.tree.Exception exception : m_exceptions.values())
+        {
+            if (contains_member(exception.getMembers(), name))
             {
                 return true;
             }
-
-            if (is_module_or_type_declared(scope.isEmpty() ? first_identifier : scope + "::" + first_identifier))
-            {
-                return false;
-            }
-
-            if (scope.isEmpty())
-            {
-                // The scope of the first identifier does not enclose the current scope.
-                return false;
-            }
-
-            int separator = scope.lastIndexOf("::");
-            scope = (separator < 0) ? "" : scope.substring(0, separator);
         }
+
+        for (Interface interface_object : m_interfaces.values())
+        {
+            for (com.eprosima.idl.parser.tree.Export export : interface_object.getExports())
+            {
+                if (export.isIsOperation() || export.isIsAttribute())
+                {
+                    if (name.equals(((TreeNode)export).getName()))
+                    {
+                        return true;
+                    }
+                }
+
+                if (export.isIsOperation())
+                {
+                    for (Param param : ((Operation)export).getParameters())
+                    {
+                        if (name.equals(param.getName()))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
-    private boolean is_module_or_type_declared(
-            String scoped_name)
+    private static boolean contains_member(
+            List<? extends com.eprosima.idl.parser.typecode.Member> members,
+            String name)
     {
-        return m_modules.containsKey(scoped_name) || m_types.containsKey(scoped_name) ||
-               m_interfaces.containsKey(scoped_name) || m_exceptions.containsKey(scoped_name);
+        if (null != members)
+        {
+            for (com.eprosima.idl.parser.typecode.Member member : members)
+            {
+                if (name.equals(member.getName()))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     // OS

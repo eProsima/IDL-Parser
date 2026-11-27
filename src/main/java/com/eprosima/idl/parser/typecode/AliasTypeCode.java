@@ -143,9 +143,8 @@ public class AliasTypeCode extends ContainerTypeCode
 
     /*!
      * @brief Returns the full scoped name of the type. If the developer uses
-     * `TemplateSTGroup.enable_custom_proeprty("using_explicitly_modules")`, the name is relative to the current
-     * `Context` scope, and only qualified from the global scope when a declaration of the class being rendered hides
-     * it (i.e. `T T;`). See Context::get_scoped_name_from_current_scope().
+     * `TemplateSTGroup.enable_custom_proeprty("using_explicitly_modules")`, the name is qualified from the global
+     * scope when another declaration could hide it. See Context::get_qualified_scoped_name().
      */
     public String getScopedname()
     {
@@ -156,7 +155,7 @@ public class AliasTypeCode extends ContainerTypeCode
             return scoped_name;
         }
 
-        return ctx.get_scoped_name_from_current_scope(scoped_name, isDeclaredInsideInterface());
+        return ctx.get_qualified_scoped_name(scoped_name);
     }
 
     /*!
