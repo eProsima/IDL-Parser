@@ -18,7 +18,6 @@ import java.io.File;
 import java.io.StringReader;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -1700,17 +1699,15 @@ public class Context
      * @brief Returns the name used to reference a type from the code rendered by a TemplateGroup using
      * Context.using_explicitly_modules_custom_property.
      *
-     * The type is always referenced by its full scoped name (`m::T`), the same spelling used by the rest of the
-     * generated code (SWIG interfaces included). Looking up a name before a `::` ignores functions, so the accessors of
-     * a member named as the type or its module (`m::T T;`, `m::T m;`) never hide it. The name is only qualified from
-     * the global scope (`::m::T`) when its first identifier could be found as another declaration from where it is
-     * used. This is decided from the whole parsed IDL, independently of the code being rendered:
-     * - If the name has several identifiers, when a module or type with the same name as the first one is declared in
-     *   another scope than the global one (i.e. `struct x` inside `x::y` hides `x::c::T` inside `x::y`). It also covers
-     *   the injected class names of the bases.
-     * - If the name is a single identifier (a type declared in the global scope), when any declaration other than the
-     *   type itself uses that name: a module, type, constant or bitmask flag declared in another scope, or a member,
-     *   bitfield, operation, attribute or parameter (i.e. `G G;`).
+     * The type is referenced by its full scoped name (`m::T`), the same spelling used by the rest of the generated code
+     * (SWIG interfaces included). Looking up a name before a `::` ignores functions and data members, so the accessors
+     * of a member named as the type or its module (`m::T T;`, `m::T m;`) never hide it. The name is only qualified from
+     * the global scope (`::m::T`) when its first identifier is hidden:
+     * - by a name declared by the class being rendered: its own name, the names of its bases and of the types declared
+     *   inside it (an interface) and, if the referenced type is declared in the global scope (i.e. `G G;`), the names
+     *   of its members, bitfields, operations, attributes and parameters;
+     * - or by a module, type, interface or exception declared in a scope enclosing the current one, except the global
+     *   scope (i.e. `struct x` inside `x::y` hides `x::c::T` inside `x::y`).
      *
      * @param full_scoped_name Full scoped name of the referenced type, without leading `::`.
      */
@@ -1718,15 +1715,11 @@ public class Context
             String full_scoped_name)
     {
         int separator = full_scoped_name.indexOf("::");
+        boolean global_type = separator < 0;
+        String first_identifier = global_type ? full_scoped_name : full_scoped_name.substring(0, separator);
 
-        if (separator < 0)
-        {
-            if (is_declared_in_inner_scope(full_scoped_name, true) || is_declared_inside_a_class(full_scoped_name))
-            {
-                return "::" + full_scoped_name;
-            }
-        }
-        else if (is_declared_in_inner_scope(full_scoped_name.substring(0, separator), false))
+        if (is_declared_in_rendering_class(first_identifier, global_type) ||
+                is_declared_in_enclosing_scope(first_identifier))
         {
             return "::" + full_scoped_name;
         }
@@ -1735,104 +1728,84 @@ public class Context
     }
 
     /*!
-     * @brief Returns whether a module or type (and, if `any_declaration`, a constant or bitmask flag) named `name` is
-     * declared in another scope than the global one.
+     * @brief Returns whether the class being rendered declares `name` as a type (its own name, a base or a nested type)
+     * or, if `any_declaration`, also as a member, bitfield, operation, attribute or parameter.
      */
-    private boolean is_declared_in_inner_scope(
+    private boolean is_declared_in_rendering_class(
             String name,
             boolean any_declaration)
     {
-        String suffix = "::" + name;
+        Object rendering_class = (null != tmanager_) ? tmanager_.get_rendering_class() : null;
 
-        for (Map<String, ?> declarations : Arrays.asList(m_modules, m_types, m_interfaces, m_exceptions))
+        if (rendering_class instanceof StructTypeCode)
         {
-            for (String scoped_name : declarations.keySet())
+            for (TypeCode type = (StructTypeCode)rendering_class; type instanceof StructTypeCode;
+                    type = ((StructTypeCode)type).getEnclosedInheritance())
             {
-                if (scoped_name.endsWith(suffix))
+                if (name.equals(((StructTypeCode)type).getName()))
                 {
                     return true;
                 }
             }
+
+            return any_declaration && contains_member(((StructTypeCode)rendering_class).getAllMembers(), name);
         }
-
-        if (any_declaration)
+        else if (rendering_class instanceof UnionTypeCode)
         {
-            for (Definition definition : m_definitions)
+            return name.equals(((UnionTypeCode)rendering_class).getName()) ||
+                   (any_declaration && contains_member(((UnionTypeCode)rendering_class).getMembers(), name));
+        }
+        else if (rendering_class instanceof BitsetTypeCode)
+        {
+            for (TypeCode type = (BitsetTypeCode)rendering_class; type instanceof BitsetTypeCode;
+                    type = ((BitsetTypeCode)type).getEnclosedInheritance())
             {
-                if (definition.isIsConstDeclaration())
-                {
-                    ConstDeclaration const_decl = (ConstDeclaration)definition;
-
-                    if (const_decl.getName().equals(name) && null != const_decl.getScope() &&
-                            !const_decl.getScope().isEmpty())
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            // Bitmask flags are generated as enumerators of an unscoped enumeration, so they are declared in the scope
-            // enclosing the bitmask (enumerations are generated as scoped ones).
-            for (TypeDeclaration type : m_types.values())
-            {
-                if (type.getTypeCode() instanceof BitmaskTypeCode &&
-                        contains_member(((BitmaskTypeCode)type.getTypeCode()).getMembers(), name))
+                if (name.equals(((BitsetTypeCode)type).getName()))
                 {
                     return true;
                 }
             }
+
+            return any_declaration && contains_member(((BitsetTypeCode)rendering_class).getBitfields(), name);
+        }
+        else if (rendering_class instanceof com.eprosima.idl.parser.tree.Exception)
+        {
+            com.eprosima.idl.parser.tree.Exception exception = (com.eprosima.idl.parser.tree.Exception)rendering_class;
+            return name.equals(exception.getName()) ||
+                   (any_declaration && contains_member(exception.getMembers(), name));
+        }
+        else if (rendering_class instanceof Interface)
+        {
+            return is_declared_in_interface((Interface)rendering_class, name, any_declaration);
         }
 
         return false;
     }
 
-    /*!
-     * @brief Returns whether `name` is used as a member, bitfield, operation, attribute or parameter name.
-     */
-    private boolean is_declared_inside_a_class(
-            String name)
+    private static boolean is_declared_in_interface(
+            Interface interface_object,
+            String name,
+            boolean any_declaration)
     {
-        for (TypeDeclaration type : m_types.values())
+        if (name.equals(interface_object.getName()))
         {
-            TypeCode typecode = type.getTypeCode();
+            return true;
+        }
 
-            if (typecode instanceof StructTypeCode || typecode instanceof UnionTypeCode)
+        for (com.eprosima.idl.parser.tree.Export export : interface_object.getExports())
+        {
+            if (export.isIsTypeDeclaration() || export.isIsException())
             {
-                if (contains_member(((com.eprosima.idl.parser.typecode.MemberedTypeCode)typecode).getMembers(), name))
+                if (name.equals(((TreeNode)export).getName()))
                 {
                     return true;
                 }
             }
-            else if (typecode instanceof BitsetTypeCode)
+            else if (any_declaration)
             {
-                for (com.eprosima.idl.parser.typecode.Bitfield bitfield : ((BitsetTypeCode)typecode).getBitfields())
+                if (name.equals(((TreeNode)export).getName()))
                 {
-                    if (name.equals(bitfield.getName()))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        for (com.eprosima.idl.parser.tree.Exception exception : m_exceptions.values())
-        {
-            if (contains_member(exception.getMembers(), name))
-            {
-                return true;
-            }
-        }
-
-        for (Interface interface_object : m_interfaces.values())
-        {
-            for (com.eprosima.idl.parser.tree.Export export : interface_object.getExports())
-            {
-                if (export.isIsOperation() || export.isIsAttribute())
-                {
-                    if (name.equals(((TreeNode)export).getName()))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
 
                 if (export.isIsOperation())
@@ -1846,6 +1819,40 @@ public class Context
                     }
                 }
             }
+        }
+
+        for (Interface base : interface_object.getBases())
+        {
+            if (is_declared_in_interface(base, name, any_declaration))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /*!
+     * @brief Returns whether a module, type, interface or exception named `name` is declared in the current scope or an
+     * enclosing one, except the global scope.
+     */
+    private boolean is_declared_in_enclosing_scope(
+            String name)
+    {
+        String scope = (null == getScope()) ? "" : getScope();
+
+        while (!scope.isEmpty())
+        {
+            String scoped_name = scope + "::" + name;
+
+            if (m_modules.containsKey(scoped_name) || m_types.containsKey(scoped_name) ||
+                    m_interfaces.containsKey(scoped_name) || m_exceptions.containsKey(scoped_name))
+            {
+                return true;
+            }
+
+            int separator = scope.lastIndexOf("::");
+            scope = (separator < 0) ? "" : scope.substring(0, separator);
         }
 
         return false;

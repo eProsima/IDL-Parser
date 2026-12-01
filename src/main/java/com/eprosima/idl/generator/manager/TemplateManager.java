@@ -33,6 +33,8 @@ public class TemplateManager
 
     private TemplateSTGroup current_template_stgroup_ = null;
 
+    private Object rendering_class_ = null;
+
     public TemplateSTGroup addGroup(String groupname)
     {
         TemplateSTGroup group = new TemplateSTGroup(groupname);
@@ -116,5 +118,21 @@ public class TemplateManager
         }
 
         return false;
+    }
+
+    /*!
+     * @brief Sets the class (struct, union, bitset, exception or interface) whose template is being rendered.
+     */
+    public void set_rendering_class(Object rendering_class)
+    {
+        rendering_class_ = rendering_class;
+    }
+
+    /*!
+     * @brief Returns the class (struct, union, bitset, exception or interface) whose template is being rendered, or null.
+     */
+    public Object get_rendering_class()
+    {
+        return rendering_class_;
     }
 }

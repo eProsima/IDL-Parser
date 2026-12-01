@@ -101,9 +101,26 @@ public class TemplateGroup
 
                     Log.printDebug("setting attribute (TemplateGroup) to template group " + m.getKey() + " from " +
                             template.get_st().getName() + " to " + m.getValue().get_st().getName());
+                    // While rendering the class of a type, the names it declares can hide other types.
+                    Object previous_class = manager_.get_rendering_class();
+                    Object rendering_class = get_rendering_class(template.get_st());
+
+                    if (null != rendering_class)
+                    {
+                        manager_.set_rendering_class(rendering_class);
+                    }
+
                     StringWriter out = new StringWriter();
                     STWriter wr = new AutoIndentWriter(out);
-                    template.get_st().write(wr, error_listener_);
+
+                    try
+                    {
+                        template.get_st().write(wr, error_listener_);
+                    }
+                    finally
+                    {
+                        manager_.set_rendering_class(previous_class);
+                    }
                     String out_string = out.toString();
 
                     if (!out_string.isBlank())
@@ -142,5 +159,30 @@ public class TemplateGroup
                 }
             }
         }
+    }
+
+    /*!
+     * @brief Returns the class rendered by a template (the `struct`, `union`, `bitset`, `exception` or `interface`
+     * attribute), or null if the template does not render the class of a type.
+     */
+    private static Object get_rendering_class(
+            ST st)
+    {
+        Map<String, Object> attributes = st.getAttributes();
+
+        if (null != attributes)
+        {
+            for (String name : new String[] {"struct", "union", "bitset", "exception", "interface"})
+            {
+                Object rendering_class = attributes.get(name);
+
+                if (null != rendering_class)
+                {
+                    return rendering_class;
+                }
+            }
+        }
+
+        return null;
     }
 }
