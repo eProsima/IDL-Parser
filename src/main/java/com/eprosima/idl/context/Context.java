@@ -1703,8 +1703,8 @@ public class Context
      * (SWIG interfaces included). Looking up a name before a `::` ignores functions and data members, so the accessors
      * of a member named as the type or its module (`m::T T;`, `m::T m;`) never hide it. The name is only qualified from
      * the global scope (`::m::T`) when its first identifier is hidden:
-     * - by a name declared by the class being rendered: its own name, the names of its bases and of the types declared
-     *   inside it (an interface) and, if the referenced type is declared in the global scope (i.e. `G G;`), the names
+     * - by a name declared by the class being rendered: its own name and the names of its bases (if they are declared
+     *   inside a module), the names of the types declared inside it (an interface) and, if the referenced type is declared in the global scope (i.e. `G G;`), the names
      *   of its members, bitfields, operations, attributes and parameters;
      * - or by a module, type, interface or exception declared in a scope enclosing the current one, except the global
      *   scope (i.e. `struct x` inside `x::y` hides `x::c::T` inside `x::y`).
@@ -1742,7 +1742,7 @@ public class Context
             for (TypeCode type = (StructTypeCode)rendering_class; type instanceof StructTypeCode;
                     type = ((StructTypeCode)type).getEnclosedInheritance())
             {
-                if (name.equals(((StructTypeCode)type).getName()))
+                if (injected_name_hides(name, ((StructTypeCode)type).getName(), ((StructTypeCode)type).getScope()))
                 {
                     return true;
                 }
@@ -1752,7 +1752,8 @@ public class Context
         }
         else if (rendering_class instanceof UnionTypeCode)
         {
-            return name.equals(((UnionTypeCode)rendering_class).getName()) ||
+            return injected_name_hides(name, ((UnionTypeCode)rendering_class).getName(),
+                           ((UnionTypeCode)rendering_class).getScope()) ||
                    (any_declaration && contains_member(((UnionTypeCode)rendering_class).getMembers(), name));
         }
         else if (rendering_class instanceof BitsetTypeCode)
@@ -1760,7 +1761,7 @@ public class Context
             for (TypeCode type = (BitsetTypeCode)rendering_class; type instanceof BitsetTypeCode;
                     type = ((BitsetTypeCode)type).getEnclosedInheritance())
             {
-                if (name.equals(((BitsetTypeCode)type).getName()))
+                if (injected_name_hides(name, ((BitsetTypeCode)type).getName(), ((BitsetTypeCode)type).getScope()))
                 {
                     return true;
                 }
@@ -1771,7 +1772,7 @@ public class Context
         else if (rendering_class instanceof com.eprosima.idl.parser.tree.Exception)
         {
             com.eprosima.idl.parser.tree.Exception exception = (com.eprosima.idl.parser.tree.Exception)rendering_class;
-            return name.equals(exception.getName()) ||
+            return injected_name_hides(name, exception.getName(), exception.getScope()) ||
                    (any_declaration && contains_member(exception.getMembers(), name));
         }
         else if (rendering_class instanceof Interface)
@@ -1787,7 +1788,7 @@ public class Context
             String name,
             boolean any_declaration)
     {
-        if (name.equals(interface_object.getName()))
+        if (injected_name_hides(name, interface_object.getName(), interface_object.getScope()))
         {
             return true;
         }
@@ -1830,6 +1831,19 @@ public class Context
         }
 
         return false;
+    }
+
+    /*!
+     * @brief Returns whether the name of a class (its injected class name, also seen from its derived classes) hides
+     * the global declaration named `name`. A class declared in the global scope is that declaration itself
+     * (`MyIf::MySt` inside `MyIf`), so only a class declared inside a module hides it (`m::T` inside `q::m`).
+     */
+    private static boolean injected_name_hides(
+            String name,
+            String class_name,
+            String class_scope)
+    {
+        return name.equals(class_name) && null != class_scope && !class_scope.isEmpty();
     }
 
     /*!
